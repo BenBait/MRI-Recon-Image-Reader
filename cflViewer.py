@@ -259,10 +259,15 @@ class Viewer:
         return img
 
     def _auto_wl_from(self, a2d):
-        mn = float(np.nanmin(a2d))
-        mx = float(np.nanmax(a2d))
-        if not np.isfinite(mn) or not np.isfinite(mx) or mx == mn:
+        finite_mask = np.isfinite(a2d)
+        if not finite_mask.any():
             mn, mx = 0.0, 1.0
+        else:
+            finite_vals = a2d[finite_mask]
+            mn = float(np.min(finite_vals))
+            mx = float(np.max(finite_vals))
+            if not np.isfinite(mn) or not np.isfinite(mx) or mx == mn:
+                mn, mx = 0.0, 1.0
         self.level = 0.5*(mx+mn)
         self.window = (mx-mn)
 
