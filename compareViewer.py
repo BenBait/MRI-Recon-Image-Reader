@@ -785,7 +785,7 @@ class QSMDiagnosticViewer:
         cols = 3 if n > 4 else 2
         rows = int(np.ceil(n / cols))
         self.fig = plt.figure(num=self.title, figsize=(5.1 * cols, 4.0 * rows + 1.1))
-        self.fig.subplots_adjust(left=0.04, right=0.98, bottom=0.18, top=0.90, wspace=0.16, hspace=0.24)
+        self.fig.subplots_adjust(left=0.025, right=0.955, bottom=0.18, top=0.90, wspace=0.08, hspace=0.24)
 
         self.axes = []
         self.images = []
@@ -797,7 +797,7 @@ class QSMDiagnosticViewer:
             ax.set_title(panel["name"], fontsize=11)
             ax.set_xticks([]); ax.set_yticks([])
             ax.set_aspect(self._aspect_for_axis(self.axis))
-            cbar = self.fig.colorbar(im, ax=ax, fraction=0.046, pad=0.02)
+            cbar = self.fig.colorbar(im, ax=ax, fraction=0.04, pad=0.015)
             self.axes.append(ax)
             self.images.append(im)
             self.colorbars.append(cbar)
