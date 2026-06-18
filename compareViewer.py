@@ -100,6 +100,18 @@ def component_view(arr, which):
     if which == "angle": return np.angle(arr)
     raise ValueError(which)
 
+def robust_limits(a2d, percentiles=(1.0, 99.0), ignore_zero=True, fallback=(0.0, 1.0)):
+    vals = np.asarray(a2d)[np.isfinite(a2d)]
+    if ignore_zero:
+        vals = vals[vals != 0]
+    if vals.size == 0:
+        return fallback
+    lo, hi = np.percentile(vals, percentiles)
+    lo = float(lo); hi = float(hi)
+    if not np.isfinite(lo) or not np.isfinite(hi) or lo == hi:
+        return fallback
+    return lo, hi
+
 def rotate_cw_contig(img, k):
     """Rotate 2D array clockwise by k*90 deg, return C-contiguous."""
     k %= 4
@@ -674,6 +686,243 @@ class CompareViewer:
         finally:
             slider.eventson = old
 
+class QSMDiagnosticViewer:
+    """Linked dashboard for pyMEDI QSM intermediate maps.
+
+    The expected inputs are CFL/HDR maps written by ``pymedi-qsm
+    --save-intermediates``.  Panels share slice axis, slice index, and rotation
+    so PDFF, water magnitude, fat magnitude, and QSM ppm can be checked at the
+    same anatomical location.  An optional reconstruction panel provides the
+    original motion/echo-resolved image beside the derived QSM maps.
+    """
+
+    def __init__(self, diagnostic_dir, recon_base=None, vox=(1,1,1), title="", qsm_window=2.0):
+        self.diagnostic_dir = diagnostic_dir
+        self.vox = tuple(float(v) for v in (vox if len(vox) >= 3 else (1,1,1)))
+        self.title = title if title else "QSM diagnostics"
+        self.qsm_window = float(qsm_window)
+        self.axis = "z"
+        self.rot_deg = 0
+
+        self.panels = [
+            self._panel("PDFF %", self._load_required("pdff_percent"), "real", "viridis", (0.0, 100.0)),
+            self._panel("Water |S|", self._load_required("water_abs"), "real", "gray", None),
+            self._panel("Fat |S|", self._load_required("fat_abs"), "real", "gray", None),
+            self._panel("QSM ppm", self._load_required("qsm_ppm"), "real", "coolwarm", (-self.qsm_window / 2.0, self.qsm_window / 2.0)),
+        ]
+        if recon_base:
+            self.panels.append(self._panel("Recon |S|", read_cfl(recon_base), "abs", "gray", None))
+
+        self.X, self.Y, self.Z = self.panels[0]["data"].shape[:3]
+        self.slice_idx = self.Z // 2
+        self.recon_panel = self.panels[-1] if recon_base else None
+        self.extra_idx = [0] * len(self.recon_panel["extra_sizes"]) if self.recon_panel else []
+
+        self._last_draw = 0.0
+        self._draw_interval = 1.0 / DRAW_FPS
+        self._build_gui()
+        self._connect_events()
+        self._update_all(force=True)
+
+    def _panel(self, name, volume, component, cmap, limits):
+        data, extra_sizes, merge_factor = squeeze_keep_extras(volume, max_extra=3)
+        return {
+            "name": name,
+            "data": data,
+            "extra_sizes": extra_sizes,
+            "merge_factor": merge_factor,
+            "component": component,
+            "cmap": cmap,
+            "limits": limits,
+        }
+
+    def _load_required(self, name):
+        base = os.path.join(self.diagnostic_dir, name)
+        if not (os.path.exists(base + ".hdr") and os.path.exists(base + ".cfl")):
+            raise FileNotFoundError(f"Missing required diagnostic map: {base}.hdr/.cfl")
+        return read_cfl(base)
+
+    def _max_slice(self):
+        if self.axis == "x": return self.X - 1
+        if self.axis == "y": return self.Y - 1
+        return self.Z - 1
+
+    def _aspect_for_axis(self, axis):
+        dx, dy, dz = self.vox
+        if axis == "z": asp = dy / dx
+        elif axis == "y": asp = dz / dx
+        elif axis == "x": asp = dz / dy
+        else: asp = 1.0
+        if (self.rot_deg % 180) != 0 and asp != 0:
+            asp = 1.0 / asp
+        return asp
+
+    def _current_indices(self, panel):
+        idx = [slice(None), slice(None), slice(None)]
+        if self.axis == "x":
+            idx[0] = self.slice_idx
+        elif self.axis == "y":
+            idx[1] = self.slice_idx
+        else:
+            idx[2] = self.slice_idx
+        if panel is self.recon_panel:
+            for e in self.extra_idx:
+                idx.append(e)
+        else:
+            for _ in panel["extra_sizes"]:
+                idx.append(0)
+        return tuple(idx)
+
+    def _panel_image(self, panel):
+        slab = panel["data"][self._current_indices(panel)]
+        img = component_view(slab, panel["component"]).T
+        k_cw = int((int(self.rot_deg) // 90) % 4)
+        return rotate_cw_contig(img, k_cw)
+
+    def _build_gui(self):
+        n = len(self.panels)
+        cols = 3 if n > 4 else 2
+        rows = int(np.ceil(n / cols))
+        self.fig = plt.figure(num=self.title, figsize=(5.1 * cols, 4.0 * rows + 1.1))
+        self.fig.subplots_adjust(left=0.04, right=0.98, bottom=0.18, top=0.90, wspace=0.16, hspace=0.24)
+
+        self.axes = []
+        self.images = []
+        for i, panel in enumerate(self.panels):
+            ax = self.fig.add_subplot(rows, cols, i + 1)
+            img = self._panel_image(panel)
+            im = ax.imshow(img, cmap=panel["cmap"], origin="upper", interpolation="nearest")
+            ax.set_title(panel["name"], fontsize=11)
+            ax.set_xticks([]); ax.set_yticks([])
+            ax.set_aspect(self._aspect_for_axis(self.axis))
+            self.fig.colorbar(im, ax=ax, fraction=0.046, pad=0.02)
+            self.axes.append(ax)
+            self.images.append(im)
+
+        self.ax_slice = self.fig.add_axes([0.08, 0.105, 0.58, 0.035])
+        self.slider_slice = Slider(
+            self.ax_slice,
+            f"Slice ({self.axis.upper()})",
+            1,
+            self._max_slice() + 1,
+            valinit=self.slice_idx + 1,
+            valstep=1,
+        )
+
+        ax_axis = self.fig.add_axes([0.70, 0.055, 0.08, 0.11])
+        self.radio_axis = RadioButtons(ax_axis, ("x","y","z"), active=2)
+        ax_rot_cw = self.fig.add_axes([0.81, 0.125, 0.08, 0.04])
+        ax_rot_ccw = self.fig.add_axes([0.90, 0.125, 0.08, 0.04])
+        self.btn_rot_cw = Button(ax_rot_cw, "Rot CW")
+        self.btn_rot_ccw = Button(ax_rot_ccw, "Rot CCW")
+
+        self.extra_sliders = []
+        if self.recon_panel:
+            y0 = 0.055
+            for i, size in enumerate(self.recon_panel["extra_sizes"][:3]):
+                ax = self.fig.add_axes([0.08, y0, 0.58, 0.03])
+                sld = Slider(ax, f"Recon D{4+i}", 1, size, valinit=1, valstep=1)
+                self.extra_sliders.append(sld)
+                y0 -= 0.04
+
+    def _connect_events(self):
+        self.slider_slice.on_changed(self._on_slice_slider)
+        self.radio_axis.on_clicked(self._on_radio_axis)
+        self.btn_rot_cw.on_clicked(lambda evt: self._rotate(90))
+        self.btn_rot_ccw.on_clicked(lambda evt: self._rotate(-90))
+        for i, sld in enumerate(self.extra_sliders):
+            sld.on_changed(lambda val, k=i: self._on_extra_slider(k, val))
+        self.fig.canvas.mpl_connect("scroll_event", self._on_scroll)
+        self.fig.canvas.mpl_connect("key_press_event", self._on_key)
+
+    def _apply_image(self, ax, im, panel):
+        img = self._panel_image(panel)
+        if panel["limits"] is None:
+            vmin, vmax = robust_limits(img, ignore_zero=True)
+        else:
+            vmin, vmax = panel["limits"]
+        im.set_data(img)
+        im.set_clim(vmin, vmax)
+        h, w = img.shape
+        im.set_extent((-0.5, w-0.5, h-0.5, -0.5))
+        ax.set_xlim(-0.5, w - 0.5)
+        ax.set_ylim(h - 0.5, -0.5)
+        ax.set_aspect(self._aspect_for_axis(self.axis))
+
+    def _update_all(self, force=False):
+        for ax, im, panel in zip(self.axes, self.images, self.panels):
+            self._apply_image(ax, im, panel)
+        k_cw = int((int(self.rot_deg) // 90) % 4)
+        self.fig.suptitle(f"{self.title} | {self.axis.upper()} slice {self.slice_idx+1} | rot {self.rot_deg} deg (k={k_cw})", fontsize=12)
+        now = time.monotonic()
+        if force or (now - self._last_draw >= self._draw_interval):
+            self.fig.canvas.draw_idle()
+            self._last_draw = now
+
+    def _set_slider_safely(self, slider, val):
+        old = slider.eventson
+        slider.eventson = False
+        try:
+            slider.set_val(val)
+        finally:
+            slider.eventson = old
+
+    def _on_slice_slider(self, val):
+        idx = int(round(val)) - 1
+        self.slice_idx = max(0, min(self._max_slice(), idx))
+        self._update_all()
+
+    def _on_radio_axis(self, label):
+        self.axis = str(label)
+        self.slider_slice.valmin = 1
+        self.slider_slice.valmax = self._max_slice() + 1
+        self.slider_slice.label.set_text(f"Slice ({self.axis.upper()})")
+        self.slider_slice.ax.set_xlim(self.slider_slice.valmin, self.slider_slice.valmax)
+        self.slice_idx = self._max_slice() // 2
+        self._set_slider_safely(self.slider_slice, self.slice_idx + 1)
+        self._update_all(force=True)
+
+    def _rotate(self, delta_deg):
+        self.rot_deg = (int(self.rot_deg) + int(delta_deg)) % 360
+        self.rot_deg = (self.rot_deg // 90) * 90
+        self._update_all(force=True)
+
+    def _on_extra_slider(self, k, val):
+        if k >= len(self.extra_idx):
+            return
+        max_idx = self.recon_panel["extra_sizes"][k] - 1
+        self.extra_idx[k] = int(np.clip(int(round(val)) - 1, 0, max_idx))
+        self._update_all()
+
+    def _step_slice(self, step):
+        new_idx = int(np.clip(self.slice_idx + step, 0, self._max_slice()))
+        if new_idx != self.slice_idx:
+            self.slice_idx = new_idx
+            self._set_slider_safely(self.slider_slice, self.slice_idx + 1)
+            self._update_all()
+
+    def _on_scroll(self, ev):
+        step = +1 if getattr(ev, "button", None) == "up" else -1
+        self._step_slice(step)
+
+    def _on_key(self, ev):
+        if ev.key == "left":
+            self._step_slice(-1)
+        elif ev.key == "right":
+            self._step_slice(+1)
+        elif ev.key == "1":
+            self.radio_axis.set_active(0)
+        elif ev.key == "2":
+            self.radio_axis.set_active(1)
+        elif ev.key == "3":
+            self.radio_axis.set_active(2)
+        elif ev.key == "z":
+            self._rotate(-90)
+        elif ev.key == "c":
+            self._rotate(+90)
+        elif ev.key in ("escape", "q"):
+            plt.close(self.fig)
+
 # ---------- argparse + main ----------
 def parse_args():
     ap = argparse.ArgumentParser(description="BART CFL compare viewer: Data1/Data2/Diff")
@@ -681,6 +930,9 @@ def parse_args():
     ap.add_argument("file2", nargs="?", help="base path WITHOUT extension for dataset 2 (e.g. /path/to/imoutB)")
     ap.add_argument("--file1", dest="file1_flag", help="same as positional file1")
     ap.add_argument("--file2", dest="file2_flag", help="same as positional file2")
+    ap.add_argument("--qsm-diagnostics", help="directory with pyMEDI pdff_percent/water_abs/fat_abs/qsm_ppm CFLs")
+    ap.add_argument("--recon", help="optional source reconstruction CFL base path for QSM diagnostic mode")
+    ap.add_argument("--qsm-window", type=float, default=2.0, help="full ppm window for QSM panel; 2.0 displays [-1,+1] ppm")
     ap.add_argument("--vox", type=float, nargs=3, default=None, help="voxel size dx dy dz")
     ap.add_argument("--title", default="", help="window title")
     ap.add_argument("--cmap", default="gray", help="matplotlib colormap")
@@ -690,6 +942,19 @@ def parse_args():
 
 def main():
     args = parse_args()
+    vox = tuple(args.vox) if args.vox is not None else (1.0, 1.0, 1.0)
+
+    if args.qsm_diagnostics:
+        viewer = QSMDiagnosticViewer(
+            args.qsm_diagnostics,
+            recon_base=args.recon,
+            vox=vox,
+            title=args.title or "QSM diagnostics",
+            qsm_window=args.qsm_window,
+        )
+        plt.show()
+        return
+
     base1 = args.file1_flag or args.file1
     base2 = args.file2_flag or args.file2
     if not base1 or not base2:
@@ -699,8 +964,6 @@ def main():
     vol2 = read_cfl(base2)
     print("raw shape1 from .hdr:", vol1.shape)
     print("raw shape2 from .hdr:", vol2.shape)
-
-    vox = tuple(args.vox) if args.vox is not None else (1.0, 1.0, 1.0)
 
     t = args.title
     if not t:

@@ -15,11 +15,12 @@ An advanced viewer for Complex Float Library (CFL) data with multi-dimensional n
 - Optional angle colormap: keep gray by default, switch to color when desired
 - Side-by-side comparison viewer (Data1 / Data2 / Diff) for quick volume comparison
 - Optional normalization in `compareViewer.py` to scale Data1/Data2 by each displayed image max
+- QSM diagnostic dashboard in `compareViewer.py` for linked PDFF, water magnitude, fat magnitude, QSM ppm, and optional source reconstruction viewing
 
 ## Files
 
 - `cflViewer.py` — official stable viewer with full multi-dimensional GUI controls (single dataset)
-- `compareViewer.py` — compare viewer that shows **Data1 / Data2 / Diff (A-B)** side-by-side
+- `compareViewer.py` — compare viewer that shows **Data1 / Data2 / Diff (A-B)** side-by-side, plus QSM diagnostic dashboard mode
 - `cfl_viewer.py` — legacy viewer kept for reference only; deprecated due to known issues
 - `cfl_reader.py` — helper module for loading CFL data, no longer used
 
@@ -56,6 +57,9 @@ The viewer automatically locates the `.cfl` and `.hdr` pair by using the shared 
 - `--vox dx dy dz` specifies voxel spacing for correct aspect ratios
 - `--title` customizes the window title (defaults to the file name)
 - `--cmap` chooses a Matplotlib colormap (default: gray)
+- `--qsm` starts with real-valued QSM display using a diverging colormap
+- `--qsm-window 2.0` sets the full QSM ppm display window; `2.0` means `[-1,+1] ppm`
+- `--ignore-zero-auto` ignores zero background pixels when auto window/level is enabled
 
 **Mouse controls**
 - Right-drag: adjust window/level
@@ -120,6 +124,31 @@ All navigation and display controls (slice axis, slice index, D4/D5 sliders, rot
 **Notes**
 - Diff is computed on-demand and cached in memory (no disk output) for smooth interaction.
 - For datasets with extra dimensions, the indexing is synchronized across all three panels.
+
+### QSM diagnostic dashboard
+
+`compareViewer.py` can also show pyMEDI intermediate maps together. The diagnostic directory must contain:
+
+- `pdff_percent.{hdr,cfl}`
+- `water_abs.{hdr,cfl}`
+- `fat_abs.{hdr,cfl}`
+- `qsm_ppm.{hdr,cfl}`
+
+```bash
+python compareViewer.py \
+  --qsm-diagnostics /path/to/intermediates \
+  --vox 2 2 2 \
+  --qsm-window 2.0
+
+# Add the corresponding source reconstruction as a fifth linked panel.
+python compareViewer.py \
+  --qsm-diagnostics /path/to/intermediates \
+  --recon /path/to/source_reconstruction_base \
+  --vox 2 2 2 \
+  --qsm-window 2.0
+```
+
+The dashboard uses linked slice axis, slice number, and rotation across all panels. PDFF is displayed from `0` to `100%`; QSM uses a symmetric ppm window; water, fat, and reconstruction panels use robust per-slice limits while ignoring zero background.
 
 ### Legacy script
 

@@ -94,6 +94,42 @@ def component_view(arr, which):
     if which == "angle": return np.angle(arr)
     raise ValueError(which)
 
+def slice2d(volume, axis, slice_idx, extra_idx=None, component="real", rot_deg=0):
+    """Return one display-ready 2-D slice from a CFL volume.
+
+    Volumes are stored as ``(X, Y, Z, extras...)`` while matplotlib displays
+    ``(rows, cols)``.  This shared helper keeps the single-volume viewer and
+    the QSM diagnostic dashboard aligned in orientation, rotation, and
+    extra-dimension indexing.
+    """
+    data, _extra_sizes, _merge_factor = squeeze_keep_extras(volume, max_extra=3)
+    idx = [slice(None), slice(None), slice(None)]
+    if axis == "x":
+        idx[0] = int(np.clip(slice_idx, 0, data.shape[0] - 1))
+    elif axis == "y":
+        idx[1] = int(np.clip(slice_idx, 0, data.shape[1] - 1))
+    else:
+        idx[2] = int(np.clip(slice_idx, 0, data.shape[2] - 1))
+    extra_idx = extra_idx or []
+    for k in range(max(0, data.ndim - 3)):
+        max_k = data.shape[3 + k] - 1
+        idx.append(int(np.clip(extra_idx[k] if k < len(extra_idx) else 0, 0, max_k)))
+    img = component_view(data[tuple(idx)], component).T
+    k_cw = int((int(rot_deg) // 90) % 4)
+    return rotate_cw_contig(img, k_cw)
+
+def robust_limits(a2d, percentiles=(1.0, 99.0), ignore_zero=True, fallback=(0.0, 1.0)):
+    vals = np.asarray(a2d)[np.isfinite(a2d)]
+    if ignore_zero:
+        vals = vals[vals != 0]
+    if vals.size == 0:
+        return fallback
+    lo, hi = np.percentile(vals, percentiles)
+    lo = float(lo); hi = float(hi)
+    if not np.isfinite(lo) or not np.isfinite(hi) or lo == hi:
+        return fallback
+    return lo, hi
+
 def rotate_cw_contig(img, k):
     """Rotate 2D array clockwise by k*90 deg, return C-contiguous."""
     k %= 4
@@ -109,7 +145,7 @@ def rotate_cw_contig(img, k):
 
 # ---------- Viewer ----------
 class Viewer:
-    def __init__(self, data, vox=(1,1,1), title="", cmap="gray"):
+    def __init__(self, data, vox=(1,1,1), title="", cmap="gray", component="abs", qsm_window=None, ignore_zero_auto=False):
         """
         data: complex ndarray, ndim>=3; shape:(X,Y,Z, D4, D5, ...)
         """
@@ -125,15 +161,17 @@ class Viewer:
         # 状态
         self.axis = 'z'            # 'x'|'y'|'z'
         self.slice_idx = self.Z//2 # current slice index
-        self.part = "abs"          # 'abs'|'real'|'imag'|'angle'
+        self.part = component      # 'abs'|'real'|'imag'|'angle'
         self.rot_deg = 0           # 0/90/180/270
-        self.auto_wl = True        # auto W/L
-        self.window = 1.0
-        self.level  = 0.5
+        self.auto_wl = qsm_window is None
+        self.window = float(qsm_window) if qsm_window is not None else 1.0
+        self.level  = 0.0 if qsm_window is not None else 0.5
+        self.ignore_zero_auto = bool(ignore_zero_auto)
 
         # Angle colormap option: default keep gray; optionally switch to color (hsv)
         self.angle_color = False
         self.angle_cmap_name = "hsv"
+        self.qsm_window = qsm_window
 
         # Throttling
         self._last_motion = 0.0
@@ -187,7 +225,8 @@ class Viewer:
         # 1) Component selection
         ax_radio = self.fig.add_axes([right, 0.72, 0.25, 0.18])
         ax_radio.set_title("Component")
-        self.radio_comp = RadioButtons(ax_radio, ("abs","real","imag","angle"), active=0)
+        components = ("abs","real","imag","angle")
+        self.radio_comp = RadioButtons(ax_radio, components, active=components.index(self.part))
 
         # 2) Slice axis
         ax_axis = self.fig.add_axes([right, 0.56, 0.25, 0.12])
@@ -202,7 +241,7 @@ class Viewer:
 
         # 4) AutoWL + AngleColor checkbox
         ax_chk = self.fig.add_axes([right, 0.40, 0.25, 0.09])
-        self.chk = CheckButtons(ax_chk, ["AutoWL", "AngleColor"], [True, False])
+        self.chk = CheckButtons(ax_chk, ["AutoWL", "AngleColor"], [self.auto_wl, False])
 
         # 5) W/L info (display only)
         ax_info = self.fig.add_axes([right, 0.25, 0.25, 0.14]); ax_info.axis("off")
@@ -282,8 +321,13 @@ class Viewer:
         return img
 
     def _auto_wl_from(self, a2d):
-        mn = float(np.nanmin(a2d))
-        mx = float(np.nanmax(a2d))
+        vals = a2d[np.isfinite(a2d)]
+        if self.ignore_zero_auto:
+            vals = vals[vals != 0]
+        if vals.size == 0:
+            vals = np.asarray([0.0, 1.0])
+        mn = float(np.nanmin(vals))
+        mx = float(np.nanmax(vals))
         if not np.isfinite(mn) or not np.isfinite(mx) or mx == mn:
             mn, mx = 0.0, 1.0
         self.level = 0.5*(mx+mn)
@@ -293,6 +337,9 @@ class Viewer:
         a = self._current_image2d()
         if self.auto_wl:
             self._auto_wl_from(a)
+        elif self.qsm_window is not None and self.part == "real":
+            self.level = 0.0
+            self.window = self.qsm_window
         vmin = self.level - self.window/2.0
         vmax = self.level + self.window/2.0
         if not np.isfinite(vmin) or not np.isfinite(vmax) or vmin == vmax:
@@ -522,6 +569,10 @@ def parse_args():
     ap.add_argument("--vox", type=float, nargs=3, default=None, help="voxel size dx dy dz")
     ap.add_argument("--title", default="", help="window title")
     ap.add_argument("--cmap", default="gray", help="matplotlib colormap")
+    ap.add_argument("--component", choices=("abs", "real", "imag", "angle"), default="abs", help="initial component")
+    ap.add_argument("--qsm", action="store_true", help="QSM display preset: real component, diverging cmap, symmetric ppm window")
+    ap.add_argument("--qsm-window", type=float, default=2.0, help="full ppm display window for --qsm; 2.0 displays [-1,+1] ppm")
+    ap.add_argument("--ignore-zero-auto", action="store_true", help="ignore zero-valued background pixels when AutoWL is enabled")
     return ap.parse_args()
 
 def main():
@@ -535,11 +586,17 @@ def main():
 
     vox = tuple(args.vox) if args.vox is not None else (1.0, 1.0, 1.0)
 
+    component = "real" if args.qsm else args.component
+    cmap = "coolwarm" if args.qsm and args.cmap == "gray" else args.cmap
+
     viewer = Viewer(
         vol,
         vox=vox,
         title=args.title or (os.path.basename(base) + " (auto)"),
-        cmap=args.cmap
+        cmap=cmap,
+        component=component,
+        qsm_window=args.qsm_window if args.qsm else None,
+        ignore_zero_auto=args.ignore_zero_auto,
     )
     plt.show()
 
