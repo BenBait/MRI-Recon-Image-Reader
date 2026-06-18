@@ -38,6 +38,7 @@ if "MPLBACKEND" not in os.environ:
         pass
 
 import matplotlib.pyplot as plt
+from matplotlib.ticker import FormatStrFormatter
 from matplotlib.widgets import Slider, RadioButtons, Button, CheckButtons
 
 # ---------- perf limits ----------
@@ -788,6 +789,7 @@ class QSMDiagnosticViewer:
 
         self.axes = []
         self.images = []
+        self.colorbars = []
         for i, panel in enumerate(self.panels):
             ax = self.fig.add_subplot(rows, cols, i + 1)
             img = self._panel_image(panel)
@@ -795,9 +797,10 @@ class QSMDiagnosticViewer:
             ax.set_title(panel["name"], fontsize=11)
             ax.set_xticks([]); ax.set_yticks([])
             ax.set_aspect(self._aspect_for_axis(self.axis))
-            self.fig.colorbar(im, ax=ax, fraction=0.046, pad=0.02)
+            cbar = self.fig.colorbar(im, ax=ax, fraction=0.046, pad=0.02)
             self.axes.append(ax)
             self.images.append(im)
+            self.colorbars.append(cbar)
 
         self.ax_slice = self.fig.add_axes([0.08, 0.105, 0.58, 0.035])
         self.slider_slice = Slider(
@@ -835,7 +838,25 @@ class QSMDiagnosticViewer:
         self.fig.canvas.mpl_connect("scroll_event", self._on_scroll)
         self.fig.canvas.mpl_connect("key_press_event", self._on_key)
 
-    def _apply_image(self, ax, im, panel):
+    def _format_colorbar(self, cbar, panel, vmin, vmax):
+        if panel["name"] == "PDFF %":
+            fmt = "%.0f"
+        elif panel["name"] == "QSM ppm":
+            fmt = "%.1f"
+        else:
+            scale = max(abs(float(vmin)), abs(float(vmax)))
+            if scale < 1e-2:
+                fmt = "%.2e"
+            elif scale < 1e-1:
+                fmt = "%.3f"
+            elif scale < 1.0:
+                fmt = "%.2f"
+            else:
+                fmt = "%.1f"
+        cbar.formatter = FormatStrFormatter(fmt)
+        cbar.update_ticks()
+
+    def _apply_image(self, ax, im, cbar, panel):
         img = self._panel_image(panel)
         if panel["limits"] is None:
             vmin, vmax = robust_limits(img, ignore_zero=True)
@@ -848,10 +869,12 @@ class QSMDiagnosticViewer:
         ax.set_xlim(-0.5, w - 0.5)
         ax.set_ylim(h - 0.5, -0.5)
         ax.set_aspect(self._aspect_for_axis(self.axis))
+        cbar.update_normal(im)
+        self._format_colorbar(cbar, panel, vmin, vmax)
 
     def _update_all(self, force=False):
-        for ax, im, panel in zip(self.axes, self.images, self.panels):
-            self._apply_image(ax, im, panel)
+        for ax, im, cbar, panel in zip(self.axes, self.images, self.colorbars, self.panels):
+            self._apply_image(ax, im, cbar, panel)
         k_cw = int((int(self.rot_deg) // 90) % 4)
         self.fig.suptitle(f"{self.title} | {self.axis.upper()} slice {self.slice_idx+1} | rot {self.rot_deg} deg (k={k_cw})", fontsize=12)
         now = time.monotonic()
