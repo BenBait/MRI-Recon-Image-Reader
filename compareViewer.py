@@ -718,6 +718,8 @@ class QSMDiagnosticViewer:
         self.slice_idx = self.Z // 2
         self.recon_panel = self.panels[-1] if recon_base else None
         self.extra_idx = [0] * len(self.recon_panel["extra_sizes"]) if self.recon_panel else []
+        self.recon_auto_wl = True
+        self.recon_limits = None
 
         self._last_draw = 0.0
         self._draw_interval = 1.0 / DRAW_FPS
@@ -818,6 +820,10 @@ class QSMDiagnosticViewer:
         ax_rot_ccw = self.fig.add_axes([0.90, 0.125, 0.08, 0.04])
         self.btn_rot_cw = Button(ax_rot_cw, "Rot CW")
         self.btn_rot_ccw = Button(ax_rot_ccw, "Rot CCW")
+        self.chk = None
+        if self.recon_panel:
+            ax_chk = self.fig.add_axes([0.81, 0.075, 0.17, 0.04])
+            self.chk = CheckButtons(ax_chk, ["Recon AutoWL"], [self.recon_auto_wl])
 
         self.extra_sliders = []
         if self.recon_panel:
@@ -833,6 +839,8 @@ class QSMDiagnosticViewer:
         self.radio_axis.on_clicked(self._on_radio_axis)
         self.btn_rot_cw.on_clicked(lambda evt: self._rotate(90))
         self.btn_rot_ccw.on_clicked(lambda evt: self._rotate(-90))
+        if self.chk is not None:
+            self.chk.on_clicked(self._on_check)
         for i, sld in enumerate(self.extra_sliders):
             sld.on_changed(lambda val, k=i: self._on_extra_slider(k, val))
         self.fig.canvas.mpl_connect("scroll_event", self._on_scroll)
@@ -858,10 +866,14 @@ class QSMDiagnosticViewer:
 
     def _apply_image(self, ax, im, cbar, panel):
         img = self._panel_image(panel)
-        if panel["limits"] is None:
+        if panel is self.recon_panel and not self.recon_auto_wl and self.recon_limits is not None:
+            vmin, vmax = self.recon_limits
+        elif panel["limits"] is None:
             vmin, vmax = robust_limits(img, ignore_zero=True)
         else:
             vmin, vmax = panel["limits"]
+        if panel is self.recon_panel:
+            self.recon_limits = (vmin, vmax)
         im.set_data(img)
         im.set_clim(vmin, vmax)
         h, w = img.shape
@@ -917,6 +929,13 @@ class QSMDiagnosticViewer:
         self.extra_idx[k] = int(np.clip(int(round(val)) - 1, 0, max_idx))
         self._update_all()
 
+    def _on_check(self, label):
+        if label == "Recon AutoWL":
+            self.recon_auto_wl = not self.recon_auto_wl
+            if self.recon_auto_wl:
+                self.recon_limits = None
+            self._update_all(force=True)
+
     def _step_slice(self, step):
         new_idx = int(np.clip(self.slice_idx + step, 0, self._max_slice()))
         if new_idx != self.slice_idx:
@@ -943,6 +962,8 @@ class QSMDiagnosticViewer:
             self._rotate(-90)
         elif ev.key == "c":
             self._rotate(+90)
+        elif ev.key == "w" and self.chk is not None:
+            self.chk.set_active(0)
         elif ev.key in ("escape", "q"):
             plt.close(self.fig)
 
