@@ -709,7 +709,7 @@ class QSMDiagnosticViewer:
             self._panel("PDFF %", self._load_required("pdff_percent"), "real", "gray", (0.0, 100.0)),
             self._panel("Water |S|", self._load_required("water_abs"), "real", "gray", None),
             self._panel("Fat |S|", self._load_required("fat_abs"), "real", "gray", None),
-            self._panel("QSM ppm", self._load_required("qsm_ppm"), "real", "coolwarm", (-self.qsm_window / 2.0, self.qsm_window / 2.0)),
+            self._panel("QSM ppm", self._load_required("qsm_ppm"), "real", "gray", (-self.qsm_window / 2.0, self.qsm_window / 2.0)),
         ]
         if recon_base:
             self.panels.append(self._panel("Recon |S|", read_cfl(recon_base), "abs", "gray", None))
