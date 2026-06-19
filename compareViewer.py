@@ -706,7 +706,7 @@ class QSMDiagnosticViewer:
         self.rot_deg = 0
 
         self.panels = [
-            self._panel("PDFF %", self._load_required("pdff_percent"), "real", "viridis", (0.0, 100.0)),
+            self._panel("PDFF %", self._load_required("pdff_percent"), "real", "gray", (0.0, 100.0)),
             self._panel("Water |S|", self._load_required("water_abs"), "real", "gray", None),
             self._panel("Fat |S|", self._load_required("fat_abs"), "real", "gray", None),
             self._panel("QSM ppm", self._load_required("qsm_ppm"), "real", "coolwarm", (-self.qsm_window / 2.0, self.qsm_window / 2.0)),
