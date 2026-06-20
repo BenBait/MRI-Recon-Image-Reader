@@ -23,6 +23,10 @@ Keys:
   n          : toggle Normalize
   a          : toggle AngleColor
   ESC/q      : close
+
+QSM diagnostic dashboard keys:
+  p          : toggle PDFF color/grayscale
+  m          : toggle QSM ppm color/grayscale
 """
 
 import os, argparse, time
@@ -706,10 +710,10 @@ class QSMDiagnosticViewer:
         self.rot_deg = 0
 
         self.panels = [
-            self._panel("PDFF %", self._load_required("pdff_percent"), "real", "gray", (0.0, 100.0)),
+            self._panel("PDFF %", self._load_required("pdff_percent"), "real", "gray", (0.0, 100.0), color_cmap="viridis"),
             self._panel("Water |S|", self._load_required("water_abs"), "real", "gray", None),
             self._panel("Fat |S|", self._load_required("fat_abs"), "real", "gray", None),
-            self._panel("QSM ppm", self._load_required("qsm_ppm"), "real", "gray", (-self.qsm_window / 2.0, self.qsm_window / 2.0)),
+            self._panel("QSM ppm", self._load_required("qsm_ppm"), "real", "gray", (-self.qsm_window / 2.0, self.qsm_window / 2.0), color_cmap="coolwarm"),
         ]
         if recon_base:
             self.panels.append(self._panel("Recon |S|", read_cfl(recon_base), "abs", "gray", None))
@@ -727,7 +731,7 @@ class QSMDiagnosticViewer:
         self._connect_events()
         self._update_all(force=True)
 
-    def _panel(self, name, volume, component, cmap, limits):
+    def _panel(self, name, volume, component, cmap, limits, color_cmap=None):
         data, extra_sizes, merge_factor = squeeze_keep_extras(volume, max_extra=3)
         return {
             "name": name,
@@ -736,6 +740,9 @@ class QSMDiagnosticViewer:
             "merge_factor": merge_factor,
             "component": component,
             "cmap": cmap,
+            "gray_cmap": cmap,
+            "color_cmap": color_cmap,
+            "color_enabled": False,
             "limits": limits,
         }
 
@@ -782,6 +789,11 @@ class QSMDiagnosticViewer:
         k_cw = int((int(self.rot_deg) // 90) % 4)
         return rotate_cw_contig(img, k_cw)
 
+    def _panel_cmap(self, panel):
+        if panel["color_enabled"] and panel["color_cmap"]:
+            return panel["color_cmap"]
+        return panel["gray_cmap"]
+
     def _build_gui(self):
         n = len(self.panels)
         cols = 3 if n > 4 else 2
@@ -795,7 +807,7 @@ class QSMDiagnosticViewer:
         for i, panel in enumerate(self.panels):
             ax = self.fig.add_subplot(rows, cols, i + 1)
             img = self._panel_image(panel)
-            im = ax.imshow(img, cmap=panel["cmap"], origin="upper", interpolation="nearest")
+            im = ax.imshow(img, cmap=self._panel_cmap(panel), origin="upper", interpolation="nearest")
             ax.set_title(panel["name"], fontsize=11)
             ax.set_xticks([]); ax.set_yticks([])
             ax.set_aspect(self._aspect_for_axis(self.axis))
@@ -821,9 +833,14 @@ class QSMDiagnosticViewer:
         self.btn_rot_cw = Button(ax_rot_cw, "Rot CW")
         self.btn_rot_ccw = Button(ax_rot_ccw, "Rot CCW")
         self.chk = None
+        self.check_labels = ["PDFF Color", "QSM Color"]
+        check_states = [False, False]
         if self.recon_panel:
-            ax_chk = self.fig.add_axes([0.81, 0.075, 0.17, 0.04])
-            self.chk = CheckButtons(ax_chk, ["Recon AutoWL"], [self.recon_auto_wl])
+            self.check_labels.append("Recon AutoWL")
+            check_states.append(self.recon_auto_wl)
+        check_height = 0.075 if self.recon_panel else 0.055
+        ax_chk = self.fig.add_axes([0.81, 0.045, 0.17, check_height])
+        self.chk = CheckButtons(ax_chk, self.check_labels, check_states)
 
         self.extra_sliders = []
         if self.recon_panel:
@@ -875,6 +892,7 @@ class QSMDiagnosticViewer:
         if panel is self.recon_panel:
             self.recon_limits = (vmin, vmax)
         im.set_data(img)
+        im.set_cmap(self._panel_cmap(panel))
         im.set_clim(vmin, vmax)
         h, w = img.shape
         im.set_extent((-0.5, w-0.5, h-0.5, -0.5))
@@ -930,11 +948,31 @@ class QSMDiagnosticViewer:
         self._update_all()
 
     def _on_check(self, label):
-        if label == "Recon AutoWL":
+        if label == "PDFF Color":
+            self._set_panel_color("PDFF %", enabled=None)
+        elif label == "QSM Color":
+            self._set_panel_color("QSM ppm", enabled=None)
+        elif label == "Recon AutoWL":
             self.recon_auto_wl = not self.recon_auto_wl
             if self.recon_auto_wl:
                 self.recon_limits = None
             self._update_all(force=True)
+
+    def _set_panel_color(self, panel_name, enabled=None):
+        for panel in self.panels:
+            if panel["name"] == panel_name:
+                panel["color_enabled"] = (not panel["color_enabled"]) if enabled is None else bool(enabled)
+                break
+        self._update_all(force=True)
+
+    def _toggle_check(self, label):
+        if self.chk is None:
+            return
+        try:
+            idx = self.check_labels.index(label)
+        except ValueError:
+            return
+        self.chk.set_active(idx)
 
     def _step_slice(self, step):
         new_idx = int(np.clip(self.slice_idx + step, 0, self._max_slice()))
@@ -962,8 +1000,12 @@ class QSMDiagnosticViewer:
             self._rotate(-90)
         elif ev.key == "c":
             self._rotate(+90)
-        elif ev.key == "w" and self.chk is not None:
-            self.chk.set_active(0)
+        elif ev.key == "p":
+            self._toggle_check("PDFF Color")
+        elif ev.key == "m":
+            self._toggle_check("QSM Color")
+        elif ev.key == "w" and self.recon_panel is not None:
+            self._toggle_check("Recon AutoWL")
         elif ev.key in ("escape", "q"):
             plt.close(self.fig)
 
