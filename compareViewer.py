@@ -696,9 +696,9 @@ class QSMDiagnosticViewer:
 
     The expected inputs are CFL/HDR maps written by ``pymedi-qsm
     --save-intermediates``.  Panels share slice axis, slice index, and rotation
-    so PDFF, water magnitude, fat magnitude, and QSM ppm can be checked at the
-    same anatomical location.  An optional reconstruction panel provides the
-    original motion/echo-resolved image beside the derived QSM maps.
+    so PDFF, water magnitude, fat magnitude, R2*, and QSM ppm can be checked at
+    the same anatomical location.  An optional reconstruction panel provides
+    the original motion/echo-resolved image beside the derived QSM maps.
     """
 
     def __init__(self, diagnostic_dir, recon_base=None, vox=(1,1,1), title="", qsm_window=2.0):
@@ -713,8 +713,13 @@ class QSMDiagnosticViewer:
             self._panel("PDFF %", self._load_required("pdff_percent"), "real", "gray", (0.0, 100.0), color_cmap="viridis"),
             self._panel("Water |S|", self._load_required("water_abs"), "real", "gray", None),
             self._panel("Fat |S|", self._load_required("fat_abs"), "real", "gray", None),
-            self._panel("QSM ppm", self._load_required("qsm_ppm"), "real", "gray", (-self.qsm_window / 2.0, self.qsm_window / 2.0), color_cmap="coolwarm"),
         ]
+        r2star = self._load_optional("r2star_hz")
+        if r2star is not None:
+            self.panels.append(self._panel("R2* Hz", r2star, "real", "gray", (0.0, 500.0), color_cmap="magma"))
+        self.panels.append(
+            self._panel("QSM ppm", self._load_required("qsm_ppm"), "real", "gray", (-self.qsm_window / 2.0, self.qsm_window / 2.0), color_cmap="coolwarm")
+        )
         if recon_base:
             self.panels.append(self._panel("Recon |S|", read_cfl(recon_base), "abs", "gray", None))
 
@@ -750,6 +755,12 @@ class QSMDiagnosticViewer:
         base = os.path.join(self.diagnostic_dir, name)
         if not (os.path.exists(base + ".hdr") and os.path.exists(base + ".cfl")):
             raise FileNotFoundError(f"Missing required diagnostic map: {base}.hdr/.cfl")
+        return read_cfl(base)
+
+    def _load_optional(self, name):
+        base = os.path.join(self.diagnostic_dir, name)
+        if not (os.path.exists(base + ".hdr") and os.path.exists(base + ".cfl")):
+            return None
         return read_cfl(base)
 
     def _max_slice(self):
@@ -868,6 +879,8 @@ class QSMDiagnosticViewer:
             fmt = "%.0f"
         elif panel["name"] == "QSM ppm":
             fmt = "%.1f"
+        elif panel["name"] == "R2* Hz":
+            fmt = "%.0f"
         else:
             scale = max(abs(float(vmin)), abs(float(vmax)))
             if scale < 1e-2:

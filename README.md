@@ -15,7 +15,7 @@ An advanced viewer for Complex Float Library (CFL) data with multi-dimensional n
 - Optional angle colormap: keep gray by default, switch to color when desired
 - Side-by-side comparison viewer (Data1 / Data2 / Diff) for quick volume comparison
 - Optional normalization in `compareViewer.py` to scale Data1/Data2 by each displayed image max
-- QSM diagnostic dashboard in `compareViewer.py` for linked PDFF, water magnitude, fat magnitude, QSM ppm, and optional source reconstruction viewing
+- QSM diagnostic dashboard in `compareViewer.py` for linked PDFF, water magnitude, fat magnitude, R2*, QSM ppm, and optional source reconstruction viewing
 
 ## Files
 
@@ -148,7 +148,7 @@ python compareViewer.py \
   --qsm-window 2.0
 ```
 
-The dashboard uses linked slice axis, slice number, and rotation across all panels. PDFF is displayed from `0` to `100%`; QSM uses a symmetric ppm window; water, fat, and reconstruction panels use robust per-slice limits while ignoring zero background. Use the `PDFF Color` and `QSM Color` checkboxes, or press `p` and `m`, to toggle those two maps independently between grayscale and color.
+The dashboard uses linked slice axis, slice number, and rotation across all panels. PDFF is displayed from `0` to `100%`; R2* is displayed from `0` to `500 Hz` when `r2star_hz` is available; QSM uses a symmetric ppm window; water, fat, and reconstruction panels use robust per-slice limits while ignoring zero background. Use the `PDFF Color` and `QSM Color` checkboxes, or press `p` and `m`, to toggle those two maps independently between grayscale and color.
 
 ### Legacy script
 
